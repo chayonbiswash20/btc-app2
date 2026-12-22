@@ -18,12 +18,13 @@ st.markdown(
 )
 
 tradingview_html = """
-<div class="tradingview-widget-container" style="height: 85vh; width: 100%;">
-  <div id="tradingview_btc" style="height: 100%; width: 100%;"></div>
+<div class="tradingview-widget-container">
+  <div id="tradingview_btc"></div>
   <script type="text/javascript" src="https://tradingview.com"></script>
   <script type="text/javascript">
   new TradingView.widget({
-    "autosize": true,
+    "width": "100%",
+    "height": 720,
     "symbol": "BINANCE:BTCUSDT",
     "interval": "60",
     "timezone": "Asia/Kolkata",
@@ -39,4 +40,4 @@ tradingview_html = """
 </div>
 """
 
-components.html(tradingview_html, height=750)
+components.html(tradingview_html, height=740)
