@@ -5,7 +5,6 @@ import streamlit as st
 
 st.set_page_config(page_title="BTC Live Terminal (IST)", layout="wide")
 
-# Screen ka extra upar-niche ka gap kam karne ke liye
 st.markdown(
     """
     <style>
@@ -20,6 +19,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# Sahi API URL (api.india.delta.exchange)
 BASE_URL = "https://delta.exchange"
 SYMBOL = "BTCUSD"
 
@@ -47,14 +47,13 @@ with col3:
         index=0,
     )
 
-# Timeframe ko API format mein badalna
 tf_map = {
     "15min": ("15m", 900),
     "30min": ("30m", 1800),
     "1h": ("1h", 3600),
     "4h": ("4h", 14400),
     "1D": ("1d", 86400),
-    "1Month": ("1w", 604800),  # 1M ke liye weekly/monthly candles ka data
+    "1Month": ("1w", 604800),
 }
 
 resolution, sec_per_candle = tf_map[tf_label]
@@ -83,7 +82,6 @@ def fetch_candles(res, step_sec, is_monthly=False):
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
 
-    # Agar 1Month chuna hai to candles ko monthly resample karna
     if is_monthly:
         df = (
             df.set_index("IST Time")
@@ -122,13 +120,11 @@ try:
         df["BB Lower"] = sma20 - (2 * std20)
         chart_cols.extend(["BB Upper", "BB Lower"])
 
-    # Live Chart dikhana (Bina extra library ke)
     chart_data = df.set_index("IST Time")[chart_cols]
     st.line_chart(chart_data, height=560, use_container_width=True)
 
 except Exception as e:
     st.error(f"Data load karne mein dikkat aayi: {e}")
 
-# Har 15 second mein chart ko live refresh karna
 time.sleep(15)
 st.rerun()
