@@ -1,5 +1,4 @@
 import time
-import requests
 import pandas as pd
 import streamlit as st
 import plotly.graph_objects as go
@@ -28,7 +27,7 @@ with col1:
     tf_label = st.selectbox(
         "Timeframe",
         ["15min", "30min", "1h", "4h", "1D", "1Month"],
-        index=4,
+        index=2,
     )
 
 with col2:
@@ -49,49 +48,53 @@ with col4:
     st.write("")
     use_log = st.checkbox("Log Scale", value=False)
 
-@st.cache_data(ttl=20)
-def fetch_10_year_history(tf):
-    # 1D aur 1Month ke liye Yahoo Finance se poore 10 saal (2016-2026) ka free data
-    if tf in ["1D", "1Month"]:
-        interval = "1d" if tf == "1D" else "1mo"
-        df = yf.download("BTC-USD", period="10y", interval=interval, progress=False)
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-        df = df.reset_index()
-        time_col = "Date" if "Date" in df.columns else df.columns[0]
-        df["IST Time"] = pd.to_datetime(df[time_col], utc=True).dt.tz_convert("Asia/Kolkata")
-        df = df.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close"})
-        df = df[["IST Time", "open", "high", "low", "close"]].dropna().reset_index(drop=True)
-        return df
+@st.cache_data(ttl=15)
+def fetch_btc_data(tf):
+    # Yahoo Finance settings har timeframe ke hisab se (100% Free, No API Key)
+    yf_config = {
+        "15min": ("60d", "15m"),    # Pichle 60 din ka 15min data
+        "30min": ("60d", "30m"),    # Pichle 60 din ka 30min data
+        "1h": ("730d", "1h"),       # Pichle 2 saal ka 1h data
+        "4h": ("730d", "1h"),       # 2 saal ka 1h data lekar 4h candles banayenge
+        "1D": ("10y", "1d"),        # Poore 10 saal ka daily data
+        "1Month": ("10y", "1mo"),   # Poore 10 saal ka monthly data
+    }
 
-    # 15min, 30min, 1h, 4h ke liye CryptoCompare (limit=2000 bina API key ke 100% free)
-    host = "min-api." + "cryptocompare.com"
-    headers = {"User-Agent": "Mozilla/5.0"}
+    period, interval = yf_config[tf]
+    df = yf.download("BTC-USD", period=period, interval=interval, progress=False)
 
-    if tf in ["1h", "4h"]:
-        agg = 1 if tf == "1h" else 4
-        url = f"https://{host}/data/v2/histohour"
-        params = {"fsym": "BTC", "tsym": "USD", "limit": 2000, "aggregate": agg}
-    else:
-        agg = 15 if tf == "15min" else 30
-        url = f"https://{host}/data/v2/histominute"
-        params = {"fsym": "BTC", "tsym": "USD", "limit": 2000, "aggregate": agg}
+    if df.empty:
+        raise Exception("Yahoo Finance se data nahi mila, thodi der baad try karein.")
 
-    r = requests.get(url, params=params, headers=headers, timeout=15)
-    r.raise_for_status()
-    res = r.json()
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
 
-    if res.get("Response") != "Success":
-        raise Exception(res.get("Message", "API se data nahi mila"))
+    df = df.reset_index()
+    time_col = "Datetime" if "Datetime" in df.columns else ("Date" if "Date" in df.columns else df.columns[0])
 
-    df = pd.DataFrame(res["Data"]["Data"])
-    df = df[df["close"] > 0].drop_duplicates(subset=["time"]).reset_index(drop=True)
-    df["IST Time"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
-    df = df.sort_values("IST Time").reset_index(drop=True)
-    return df[["IST Time", "open", "high", "low", "close"]]
+    # Time ko UTC+5:30 (Asia/Kolkata) mein badalna
+    dt_series = pd.to_datetime(df[time_col])
+    if dt_series.dt.tz is None:
+        dt_series = dt_series.dt.tz_localize("UTC")
+    df["IST Time"] = dt_series.dt.tz_convert("Asia/Kolkata")
+
+    df = df.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close"})
+    df = df[["IST Time", "open", "high", "low", "close"]].dropna().sort_values("IST Time").reset_index(drop=True)
+
+    # 4h timeframe ke liye 1h candles ko 4h mein resample karna
+    if tf == "4h":
+        df = (
+            df.set_index("IST Time")
+            .resample("4h")
+            .agg({"open": "first", "high": "max", "low": "min", "close": "last"})
+            .dropna()
+            .reset_index()
+        )
+
+    return df
 
 try:
-    df = fetch_10_year_history(tf_label)
+    df = fetch_btc_data(tf_label)
     live_price = float(df["close"].iloc[-1])
 
     with col5:
@@ -142,7 +145,7 @@ try:
         height=600,
         margin=dict(l=10, r=10, t=10, b=10),
         xaxis=dict(
-            title="Time (UTC+5:30 Kolkata) — Scroll/Zoom karke 10 saal peeche dekhein",
+            title="Time (UTC+5:30 Kolkata) — Scroll/Zoom karke purana data dekhein",
             range=[start_zoom, end_zoom],
         ),
         yaxis=dict(
