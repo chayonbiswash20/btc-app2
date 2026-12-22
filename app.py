@@ -2,6 +2,7 @@ import time
 import requests
 import pandas as pd
 import streamlit as st
+import plotly.graph_objects as go
 
 st.set_page_config(page_title="BTC Live Terminal (IST)", layout="wide")
 
@@ -54,8 +55,6 @@ def fetch_candles(tf):
         "1Month": 10080,
     }
     interval = kraken_tf[tf]
-    
-    # Domain aur path ko tukdon mein joda hai taaki URL na kate
     host = "api." + "kraken.com"
     url = f"https://{host}/0/public/OHLC"
 
@@ -95,7 +94,7 @@ def fetch_candles(tf):
             .reset_index()
         )
     else:
-        df = df.tail(200).reset_index(drop=True)
+        df = df.tail(150).reset_index(drop=True)
 
     return df
 
@@ -106,26 +105,52 @@ try:
     with col4:
         st.metric(label="BTC/USD Live (IST - Kolkata)", value=f"${live_price:,.1f}")
 
-    # Indicators calculate karna
-    chart_cols = ["close"]
+    # Red & Green Candlestick Chart banana
+    fig = go.Figure()
+
+    fig.add_trace(
+        go.Candlestick(
+            x=df["IST Time"],
+            open=df["open"],
+            high=df["high"],
+            low=df["low"],
+            close=df["close"],
+            name="BTC/USD",
+            increasing_line_color="#26a69a",
+            decreasing_line_color="#ef5350",
+        )
+    )
+
+    # Indicators add karna
     if "EMA 9" in selected_indicators:
         df["EMA 9"] = df["close"].ewm(span=9, adjust=False).mean()
-        chart_cols.append("EMA 9")
+        fig.add_trace(go.Scatter(x=df["IST Time"], y=df["EMA 9"], mode="lines", name="EMA 9", line=dict(color="#29b6f6", width=1.5)))
+
     if "EMA 21" in selected_indicators:
         df["EMA 21"] = df["close"].ewm(span=21, adjust=False).mean()
-        chart_cols.append("EMA 21")
+        fig.add_trace(go.Scatter(x=df["IST Time"], y=df["EMA 21"], mode="lines", name="EMA 21", line=dict(color="#ffa726", width=1.5)))
+
     if "EMA 48" in selected_indicators:
         df["EMA 48"] = df["close"].ewm(span=48, adjust=False).mean()
-        chart_cols.append("EMA 48")
+        fig.add_trace(go.Scatter(x=df["IST Time"], y=df["EMA 48"], mode="lines", name="EMA 48", line=dict(color="#ab47bc", width=1.5)))
+
     if "Bollinger Bands" in selected_indicators:
         sma20 = df["close"].rolling(20).mean()
         std20 = df["close"].rolling(20).std()
-        df["BB Upper"] = sma20 + (2 * std20)
-        df["BB Lower"] = sma20 - (2 * std20)
-        chart_cols.extend(["BB Upper", "BB Lower"])
+        fig.add_trace(go.Scatter(x=df["IST Time"], y=sma20 + (2 * std20), mode="lines", name="BB Upper", line=dict(color="rgba(150,150,150,0.5)", width=1)))
+        fig.add_trace(go.Scatter(x=df["IST Time"], y=sma20 - (2 * std20), mode="lines", name="BB Lower", line=dict(color="rgba(150,150,150,0.5)", width=1)))
 
-    chart_data = df.set_index("IST Time")[chart_cols]
-    st.line_chart(chart_data, height=560, use_container_width=True)
+    fig.update_layout(
+        template="plotly_dark",
+        xaxis_rangeslider_visible=False,
+        height=600,
+        margin=dict(l=10, r=10, t=10, b=10),
+        xaxis_title="Time (UTC+5:30 Kolkata)",
+        yaxis_title="Price (USD)",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
 
 except Exception as e:
     st.error(f"Error: {e}")
