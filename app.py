@@ -46,20 +46,22 @@ with col3:
 
 @st.cache_data(ttl=10)
 def fetch_candles(tf):
-    # Kraken API intervals (minutes mein) - Global servers par 100% chalta hai
     kraken_tf = {
         "15min": 15,
         "30min": 30,
         "1h": 60,
         "4h": 240,
         "1D": 1440,
-        "1Month": 10080,  # Weekly data lekar Monthly banayenge
+        "1Month": 10080,
     }
     interval = kraken_tf[tf]
+    headers = {"User-Agent": "Mozilla/5.0"}
 
+    # Pehle Kraken API try karein
     r = requests.get(
         "https://kraken.com",
         params={"pair": "XBTUSD", "interval": interval},
+        headers=headers,
         timeout=15,
     )
     r.raise_for_status()
@@ -67,7 +69,6 @@ def fetch_candles(tf):
     if res.get("error"):
         raise Exception(res["error"])
 
-    # Kraken result key nikalna
     pair_key = [k for k in res["result"].keys() if k != "last"][0]
     raw_data = res["result"][pair_key]
 
@@ -83,7 +84,6 @@ def fetch_candles(tf):
     df["IST Time"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
     df = df.sort_values("IST Time").reset_index(drop=True)
 
-    # 1Month ke liye monthly resample
     if tf == "1Month":
         df = (
             df.set_index("IST Time")
@@ -123,13 +123,11 @@ try:
         df["BB Lower"] = sma20 - (2 * std20)
         chart_cols.extend(["BB Upper", "BB Lower"])
 
-    # Chart render karna
     chart_data = df.set_index("IST Time")[chart_cols]
     st.line_chart(chart_data, height=560, use_container_width=True)
 
 except Exception as e:
     st.error(f"Error: {e}")
 
-# Har 15 second mein live update
 time.sleep(15)
 st.rerun()
