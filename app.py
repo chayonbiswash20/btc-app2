@@ -19,10 +19,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Sahi API URL (api.india.delta.exchange)
-BASE_URL = "https://delta.exchange"
-SYMBOL = "BTCUSD"
-
 # Top Control Bar: Timeframe | Indicators | Strategy | Live Price
 col1, col2, col3, col4 = st.columns([1.2, 2.2, 1.5, 1.5])
 
@@ -47,42 +43,48 @@ with col3:
         index=0,
     )
 
-tf_map = {
-    "15min": ("15m", 900),
-    "30min": ("30m", 1800),
-    "1h": ("1h", 3600),
-    "4h": ("4h", 14400),
-    "1D": ("1d", 86400),
-    "1Month": ("1w", 604800),
-}
-
-resolution, sec_per_candle = tf_map[tf_label]
-
 
 @st.cache_data(ttl=10)
-def fetch_candles(res, step_sec, is_monthly=False):
-    end = int(time.time())
-    count = 300 if is_monthly else 200
-    start = end - (count * step_sec)
+def fetch_candles(tf):
+    # Kraken API intervals (minutes mein) - Global servers par 100% chalta hai
+    kraken_tf = {
+        "15min": 15,
+        "30min": 30,
+        "1h": 60,
+        "4h": 240,
+        "1D": 1440,
+        "1Month": 10080,  # Weekly data lekar Monthly banayenge
+    }
+    interval = kraken_tf[tf]
 
     r = requests.get(
-        f"{BASE_URL}/v2/history/candles",
-        params={"resolution": res, "symbol": SYMBOL, "start": start, "end": end},
+        "https://kraken.com",
+        params={"pair": "XBTUSD", "interval": interval},
         timeout=15,
     )
     r.raise_for_status()
-    data = r.json().get("result", [])
-    df = pd.DataFrame(data).sort_values("time").reset_index(drop=True)
+    res = r.json()
+    if res.get("error"):
+        raise Exception(res["error"])
 
-    if df["time"].iloc[-1] > 1e11:
-        df["time"] = df["time"] // 1000
+    # Kraken result key nikalna
+    pair_key = [k for k in res["result"].keys() if k != "last"][0]
+    raw_data = res["result"][pair_key]
 
-    # Time ko UTC+5:30 (Asia/Kolkata) mein badalna
-    df["IST Time"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
+    df = pd.DataFrame(
+        raw_data,
+        columns=["time", "open", "high", "low", "close", "vwap", "volume", "count"],
+    )
+    df["time"] = pd.to_numeric(df["time"])
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
 
-    if is_monthly:
+    # Time ko UTC+5:30 (Asia/Kolkata) mein badalna
+    df["IST Time"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
+    df = df.sort_values("IST Time").reset_index(drop=True)
+
+    # 1Month ke liye monthly resample
+    if tf == "1Month":
         df = (
             df.set_index("IST Time")
             .resample("ME")
@@ -90,17 +92,18 @@ def fetch_candles(res, step_sec, is_monthly=False):
             .dropna()
             .reset_index()
         )
+    else:
+        df = df.tail(200).reset_index(drop=True)
 
     return df
 
 
 try:
-    is_month = tf_label == "1Month"
-    df = fetch_candles(resolution, sec_per_candle, is_monthly=is_month)
+    df = fetch_candles(tf_label)
     live_price = df["close"].iloc[-1]
 
     with col4:
-        st.metric(label="BTCUSD Live (IST)", value=f"${live_price:,.1f}")
+        st.metric(label="BTC/USD Live (IST - Kolkata)", value=f"${live_price:,.1f}")
 
     # Indicators calculate karna
     chart_cols = ["close"]
@@ -120,11 +123,13 @@ try:
         df["BB Lower"] = sma20 - (2 * std20)
         chart_cols.extend(["BB Upper", "BB Lower"])
 
+    # Chart render karna
     chart_data = df.set_index("IST Time")[chart_cols]
     st.line_chart(chart_data, height=560, use_container_width=True)
 
 except Exception as e:
-    st.error(f"Data load karne mein dikkat aayi: {e}")
+    st.error(f"Error: {e}")
 
+# Har 15 second mein live update
 time.sleep(15)
 st.rerun()
