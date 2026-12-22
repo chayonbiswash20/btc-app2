@@ -18,7 +18,7 @@ st.markdown(
 )
 
 tradingview_html = """
-<div class="tradingview-widget-container" style="height: 88vh; width: 100%;">
+<div class="tradingview-widget-container" style="height: 85vh; width: 100%;">
   <div id="tradingview_btc" style="height: 100%; width: 100%;"></div>
   <script type="text/javascript" src="https://tradingview.com"></script>
   <script type="text/javascript">
