@@ -3,6 +3,7 @@ import requests
 import pandas as pd
 import streamlit as st
 import plotly.graph_objects as go
+import yfinance as yf
 
 st.set_page_config(page_title="BTC 10-Year Live Terminal (IST)", layout="wide")
 
@@ -50,14 +51,24 @@ with col4:
 
 @st.cache_data(ttl=20)
 def fetch_10_year_history(tf):
+    # 1D aur 1Month ke liye Yahoo Finance se poore 10 saal (2016-2026) ka free data
+    if tf in ["1D", "1Month"]:
+        interval = "1d" if tf == "1D" else "1mo"
+        df = yf.download("BTC-USD", period="10y", interval=interval, progress=False)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df.reset_index()
+        time_col = "Date" if "Date" in df.columns else df.columns[0]
+        df["IST Time"] = pd.to_datetime(df[time_col], utc=True).dt.tz_convert("Asia/Kolkata")
+        df = df.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close"})
+        df = df[["IST Time", "open", "high", "low", "close"]].dropna().reset_index(drop=True)
+        return df
+
+    # 15min, 30min, 1h, 4h ke liye CryptoCompare (limit=2000 bina API key ke 100% free)
     host = "min-api." + "cryptocompare.com"
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    if tf in ["1D", "1Month"]:
-        # Single request mein Bitcoin ka poora historical data (allData=true)
-        url = f"https://{host}/data/v2/histoday"
-        params = {"fsym": "BTC", "tsym": "USD", "allData": "true"}
-    elif tf in ["1h", "4h"]:
+    if tf in ["1h", "4h"]:
         agg = 1 if tf == "1h" else 4
         url = f"https://{host}/data/v2/histohour"
         params = {"fsym": "BTC", "tsym": "USD", "limit": 2000, "aggregate": agg}
@@ -73,32 +84,15 @@ def fetch_10_year_history(tf):
     if res.get("Response") != "Success":
         raise Exception(res.get("Message", "API se data nahi mila"))
 
-    raw_data = res["Data"]["Data"]
-    df = pd.DataFrame(raw_data)
+    df = pd.DataFrame(res["Data"]["Data"])
     df = df[df["close"] > 0].drop_duplicates(subset=["time"]).reset_index(drop=True)
-
-    # Time ko UTC+5:30 (Asia/Kolkata) mein badalna
     df["IST Time"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
     df = df.sort_values("IST Time").reset_index(drop=True)
-
-    # Pichle 10 saal ka filter lagana
-    ten_years_ago = pd.Timestamp.now(tz="Asia/Kolkata") - pd.DateOffset(years=10)
-    df = df[df["IST Time"] >= ten_years_ago].reset_index(drop=True)
-
-    if tf == "1Month":
-        df = (
-            df.set_index("IST Time")
-            .resample("ME")
-            .agg({"open": "first", "high": "max", "low": "min", "close": "last"})
-            .dropna()
-            .reset_index()
-        )
-
-    return df
+    return df[["IST Time", "open", "high", "low", "close"]]
 
 try:
     df = fetch_10_year_history(tf_label)
-    live_price = df["close"].iloc[-1]
+    live_price = float(df["close"].iloc[-1])
 
     with col5:
         st.metric(label="BTC/USD Live (IST)", value=f"${live_price:,.1f}")
