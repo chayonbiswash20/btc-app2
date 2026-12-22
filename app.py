@@ -1,16 +1,16 @@
-import time
+import json
 import pandas as pd
 import streamlit as st
-import plotly.graph_objects as go
+import streamlit.components.v1 as components
 import yfinance as yf
 
-st.set_page_config(page_title="BTC Live Terminal (IST)", layout="wide")
+st.set_page_config(page_title="BTC Real-Time Tick Terminal (IST)", layout="wide")
 
 st.markdown(
     """
     <style>
         .block-container {
-            padding-top: 1.5rem;
+            padding-top: 1.2rem;
             padding-bottom: 0rem;
             padding-left: 1rem;
             padding-right: 1rem;
@@ -20,8 +20,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Top Control Bar: Timeframe | Indicators | Strategy | Scale | Live Price
-col1, col2, col3, col4, col5 = st.columns([1.1, 2.2, 1.4, 1.0, 1.3])
+# Top Control Bar: Timeframe | Indicators | Strategy | Scale
+col1, col2, col3, col4 = st.columns([1.2, 2.5, 1.5, 1.0])
 
 with col1:
     tf_label = st.selectbox(
@@ -33,8 +33,8 @@ with col1:
 with col2:
     selected_indicators = st.multiselect(
         "Indicators",
-        ["EMA 9", "EMA 21", "EMA 48", "Bollinger Bands"],
-        default=[],
+        ["EMA 9", "EMA 21", "EMA 48"],
+        default=["EMA 9", "EMA 21"],
     )
 
 with col3:
@@ -47,8 +47,8 @@ with col3:
 with col4:
     scale_mode = st.selectbox("Scale (A / L)", ["Auto (A)", "Log (L)"], index=0)
 
-@st.cache_data(ttl=15)
-def fetch_btc_data(tf):
+@st.cache_data(ttl=60)
+def fetch_historical_candles(tf):
     yf_config = {
         "15min": ("60d", "15m"),
         "30min": ("60d", "30m"),
@@ -57,12 +57,8 @@ def fetch_btc_data(tf):
         "1D": ("10y", "1d"),
         "1Month": ("10y", "1mo"),
     }
-
     period, interval = yf_config[tf]
     df = yf.download("BTC-USD", period=period, interval=interval, progress=False)
-
-    if df.empty:
-        raise Exception("Data load nahi ho paya, thodi der baad refresh karein.")
 
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
@@ -73,117 +69,215 @@ def fetch_btc_data(tf):
     dt_series = pd.to_datetime(df[time_col])
     if dt_series.dt.tz is None:
         dt_series = dt_series.dt.tz_localize("UTC")
-    df["IST Time"] = dt_series.dt.tz_convert("Asia/Kolkata")
-
+    
+    # TradingView Lightweight Charts ke liye IST (+5:30 = 19800 seconds) offset
+    df["ts"] = (dt_series.astype("int64") // 10**9) + 19800
     df = df.rename(columns={"Open": "open", "High": "high", "Low": "low", "Close": "close"})
-    df = df[["IST Time", "open", "high", "low", "close"]].dropna().sort_values("IST Time").reset_index(drop=True)
-
-    # Galat glitch/spike candles ko clean karna taaki chart chapta na ho
-    df = df[(df["open"] > 0) & (df["high"] > 0) & (df["low"] > 0) & (df["close"] > 0)].reset_index(drop=True)
+    df = df[["ts", "open", "high", "low", "close"]].dropna().sort_values("ts").reset_index(drop=True)
+    df = df[(df["open"] > 0) & (df["close"] > 0)].reset_index(drop=True)
 
     if tf == "4h":
+        df["dt"] = pd.to_datetime(df["ts"], unit="s")
         df = (
-            df.set_index("IST Time")
+            df.set_index("dt")
             .resample("4h")
-            .agg({"open": "first", "high": "max", "low": "min", "close": "last"})
+            .agg({"ts": "first", "open": "first", "high": "max", "low": "min", "close": "last"})
             .dropna()
-            .reset_index()
+            .reset_index(drop=True)
         )
 
+    df = df.drop_duplicates(subset=["ts"]).reset_index(drop=True)
     return df
 
 try:
-    df = fetch_btc_data(tf_label)
-    live_price = float(df["close"].iloc[-1])
+    df = fetch_historical_candles(tf_label)
 
-    with col5:
-        st.metric(label="BTC/USD (IST)", value=f"${live_price:,.1f}")
+    # Candles JSON taiyar karna
+    candles_list = [
+        {
+            "time": int(row["ts"]),
+            "open": float(row["open"]),
+            "high": float(row["high"]),
+            "low": float(row["low"]),
+            "close": float(row["close"]),
+        }
+        for _, row in df.iterrows()
+    ]
 
-    # Screen par dikhne wali aakhiri 80 candles ke hisab se exact Y-axis zoom nikalna
-    visible_candles = 60 if tf_label == "1Month" else 80
-    recent_df = df.tail(visible_candles)
-    y_min = recent_df["low"].min()
-    y_max = recent_df["high"].max()
-    y_pad = (y_max - y_min) * 0.08  # Upar aur niche sirf 8% margin
-
-    fig = go.Figure()
-
-    fig.add_trace(
-        go.Candlestick(
-            x=df["IST Time"],
-            open=df["open"],
-            high=df["high"],
-            low=df["low"],
-            close=df["close"],
-            name="BTC/USD",
-            increasing_line_color="#26a69a",
-            increasing_fillcolor="#26a69a",
-            decreasing_line_color="#ef5350",
-            decreasing_fillcolor="#ef5350",
-        )
-    )
-
+    # Indicators JSON taiyar karna
+    ema9_list, ema21_list, ema48_list = [], [], []
     if "EMA 9" in selected_indicators:
-        df["EMA 9"] = df["close"].ewm(span=9, adjust=False).mean()
-        fig.add_trace(go.Scatter(x=df["IST Time"], y=df["EMA 9"], mode="lines", name="EMA 9", line=dict(color="#29b6f6", width=1.5)))
-
+        df["ema9"] = df["close"].ewm(span=9, adjust=False).mean()
+        ema9_list = [{"time": int(r["ts"]), "value": float(r["ema9"])} for _, r in df.iterrows()]
     if "EMA 21" in selected_indicators:
-        df["EMA 21"] = df["close"].ewm(span=21, adjust=False).mean()
-        fig.add_trace(go.Scatter(x=df["IST Time"], y=df["EMA 21"], mode="lines", name="EMA 21", line=dict(color="#ffa726", width=1.5)))
-
+        df["ema21"] = df["close"].ewm(span=21, adjust=False).mean()
+        ema21_list = [{"time": int(r["ts"]), "value": float(r["ema21"])} for _, r in df.iterrows()]
     if "EMA 48" in selected_indicators:
-        df["EMA 48"] = df["close"].ewm(span=48, adjust=False).mean()
-        fig.add_trace(go.Scatter(x=df["IST Time"], y=df["EMA 48"], mode="lines", name="EMA 48", line=dict(color="#ab47bc", width=1.5)))
+        df["ema48"] = df["close"].ewm(span=48, adjust=False).mean()
+        ema48_list = [{"time": int(r["ts"]), "value": float(r["ema48"])} for _, r in df.iterrows()]
 
-    if "Bollinger Bands" in selected_indicators:
-        sma20 = df["close"].rolling(20).mean()
-        std20 = df["close"].rolling(20).std()
-        fig.add_trace(go.Scatter(x=df["IST Time"], y=sma20 + (2 * std20), mode="lines", name="BB Upper", line=dict(color="rgba(150,150,150,0.5)", width=1)))
-        fig.add_trace(go.Scatter(x=df["IST Time"], y=sma20 - (2 * std20), mode="lines", name="BB Lower", line=dict(color="rgba(150,150,150,0.5)", width=1)))
+    tf_seconds = {
+        "15min": 900,
+        "30min": 1800,
+        "1h": 3600,
+        "4h": 14400,
+        "1D": 86400,
+        "1Month": 2592000,
+    }[tf_label]
 
-    start_zoom = df["IST Time"].iloc[-visible_candles] if len(df) > visible_candles else df["IST Time"].iloc[0]
-    end_zoom = df["IST Time"].iloc[-1]
+    price_scale_mode = 1 if scale_mode == "Log (L)" else 0
 
-    yaxis_settings = dict(
-        title="Price (USD)",
-        side="right",  # TradingView ki tarah price right side mein
-        fixedrange=False,
-    )
+    # Real-Time WebSocket + TradingView Lightweight Chart Engine (Millisecond Tick Updates)
+    chart_html = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <script src="https://unpkg.com"></script>
+      <style>
+        body {{ margin: 0; padding: 0; background-color: #0e1117; font-family: sans-serif; overflow: hidden; }}
+        #header {{
+          display: flex; justify-content: space-between; align-items: center;
+          padding: 8px 15px; background: #161b22; color: #e6edf3; border-bottom: 1px solid #30363d;
+        }}
+        #price {{ font-size: 22px; font-weight: bold; color: #26a69a; }}
+        #status {{ font-size: 12px; color: #8b949e; }}
+        #chart {{ width: 100%; height: 590px; }}
+      </style>
+    </head>
+    <body>
+      <div id="header">
+        <div>
+          <span style="font-weight:bold; font-size:16px;">BTC/USD Live Stream</span>
+          <span style="margin-left:10px; font-size:12px; background:#238636; padding:2px 8px; border-radius:10px;">IST (UTC+5:30)</span>
+        </div>
+        <div id="price">Loading...</div>
+        <div id="status">Connecting to Real-Time Feed...</div>
+      </div>
+      <div id="chart"></div>
 
-    if scale_mode == "Log (L)":
-        yaxis_settings["type"] = "log"
-        yaxis_settings["autorange"] = True
-    else:
-        yaxis_settings["type"] = "linear"
-        yaxis_settings["range"] = [y_min - y_pad, y_max + y_pad]
+      <script>
+        const chartContainer = document.getElementById('chart');
+        const chart = LightweightCharts.createChart(chartContainer, {{
+          layout: {{
+            background: {{ type: 'solid', color: '#0e1117' }},
+            textColor: '#d1d4dc',
+          }},
+          grid: {{
+            vertLines: {{ color: '#1f2937' }},
+            horzLines: {{ color: '#1f2937' }},
+          }},
+          crosshair: {{ mode: LightweightCharts.CrosshairMode.Normal }},
+          rightPriceScale: {{
+            borderColor: '#30363d',
+            autoScale: true,
+            mode: {price_scale_mode},
+          }},
+          timeScale: {{
+            borderColor: '#30363d',
+            timeVisible: true,
+            secondsVisible: false,
+          }},
+        }});
 
-    fig.update_layout(
-        template="plotly_dark",
-        xaxis_rangeslider_visible=False,
-        height=620,
-        margin=dict(l=10, r=50, t=10, b=10),
-        xaxis=dict(
-            title="Time (UTC+5:30 Kolkata)",
-            range=[start_zoom, end_zoom],
-            fixedrange=False,
-        ),
-        yaxis=yaxis_settings,
-        dragmode="zoom",  # Mouse se kisi bhi area ko select karke zoom kar sakte hain
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-    )
+        const candleSeries = chart.addCandlestickSeries({{
+          upColor: '#26a69a',
+          downColor: '#ef5350',
+          borderVisible: false,
+          wickUpColor: '#26a69a',
+          wickDownColor: '#ef5350',
+        }});
 
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        config={
-            "scrollZoom": True,
-            "displayModeBar": True,
-            "modeBarButtonsToAdd": ["drawline", "eraseshape"],
-        },
-    )
+        const candles = {json.dumps(candles_list)};
+        candleSeries.setData(candles);
+
+        // Indicators plot karna
+        const ema9Data = {json.dumps(ema9_list)};
+        if (ema9Data.length > 0) {{
+          const s9 = chart.addLineSeries({{ color: '#29b6f6', lineWidth: 1.5, title: 'EMA 9' }});
+          s9.setData(ema9Data);
+        }}
+
+        const ema21Data = {json.dumps(ema21_list)};
+        if (ema21Data.length > 0) {{
+          const s21 = chart.addLineSeries({{ color: '#ffa726', lineWidth: 1.5, title: 'EMA 21' }});
+          s21.setData(ema21Data);
+        }}
+
+        const ema48Data = {json.dumps(ema48_list)};
+        if (ema48Data.length > 0) {{
+          const s48 = chart.addLineSeries({{ color: '#ab47bc', lineWidth: 1.5, title: 'EMA 48' }});
+          s48.setData(ema48Data);
+        }}
+
+        let lastCandle = candles[candles.length - 1];
+        const tfSec = {tf_seconds};
+        const priceEl = document.getElementById('price');
+        const statusEl = document.getElementById('status');
+
+        if (lastCandle) {{
+          priceEl.innerText = '$' + lastCandle.close.toLocaleString('en-US', {{minimumFractionDigits: 1, maximumFractionDigits: 1}});
+        }}
+
+        // Direct Millisecond WebSocket Stream (Coinbase / Binance Live Tick Feed)
+        function connectWebSocket() {{
+          const ws = new WebSocket('wss://https://coinbase.com');
+          
+          ws.onopen = () => {{
+            statusEl.innerText = 'LIVE TICK STREAM (0ms Delay)';
+            statusEl.style.color = '#3fb950';
+            ws.send(JSON.stringify({{
+              type: 'subscribe',
+              product_ids: ['BTC-USD'],
+              channels: ['ticker']
+            }}));
+          }};
+
+          ws.onmessage = (event) => {{
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'ticker' && msg.price) {{
+              const livePrice = parseFloat(msg.price);
+              const nowIstSec = Math.floor(Date.now() / 1000) + 19800;
+              const candleBucket = Math.floor(nowIstSec / tfSec) * tfSec;
+
+              // Price header turant update karna
+              priceEl.style.color = livePrice >= lastCandle.open ? '#26a69a' : '#ef5350';
+              priceEl.innerText = '$' + livePrice.toLocaleString('en-US', {{minimumFractionDigits: 1, maximumFractionDigits: 1}});
+
+              if (candleBucket > lastCandle.time) {{
+                lastCandle = {{
+                  time: candleBucket,
+                  open: livePrice,
+                  high: livePrice,
+                  low: livePrice,
+                  close: livePrice
+                }};
+              }} else {{
+                lastCandle.close = livePrice;
+                if (livePrice > lastCandle.high) lastCandle.high = livePrice;
+                if (livePrice < lastCandle.low) lastCandle.low = livePrice;
+              }}
+              candleSeries.update(lastCandle);
+            }}
+          }};
+
+          ws.onclose = () => {{
+            statusEl.innerText = 'Reconnecting...';
+            statusEl.style.color = '#d29922';
+            setTimeout(connectWebSocket, 1000);
+          }};
+        }}
+
+        connectWebSocket();
+
+        window.addEventListener('resize', () => {{
+          chart.applyOptions({{ width: chartContainer.clientWidth }});
+        }});
+      </script>
+    </body>
+    </html>
+    """
+
+    components.html(chart_html, height=650)
 
 except Exception as e:
     st.error(f"Error: {e}")
-
-time.sleep(20)
-st.rerun()
