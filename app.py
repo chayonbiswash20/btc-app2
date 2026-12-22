@@ -43,7 +43,6 @@ with col3:
         index=0,
     )
 
-
 @st.cache_data(ttl=10)
 def fetch_candles(tf):
     kraken_tf = {
@@ -55,10 +54,13 @@ def fetch_candles(tf):
         "1Month": 10080,
     }
     interval = kraken_tf[tf]
-    api_url = "https://kraken.com" + "/0/public/OHLC"
+    
+    # Domain aur path ko tukdon mein joda hai taaki URL na kate
+    host = "api." + "kraken.com"
+    url = f"https://{host}/0/public/OHLC"
 
     r = requests.get(
-        api_url,
+        url,
         params={"pair": "XBTUSD", "interval": interval},
         headers={"User-Agent": "Mozilla/5.0"},
         timeout=15,
@@ -96,7 +98,6 @@ def fetch_candles(tf):
         df = df.tail(200).reset_index(drop=True)
 
     return df
-
 
 try:
     df = fetch_candles(tf_label)
