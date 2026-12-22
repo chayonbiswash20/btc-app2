@@ -55,17 +55,17 @@ def fetch_candles(tf):
         "1Month": 10080,
     }
     interval = kraken_tf[tf]
-    headers = {"User-Agent": "Mozilla/5.0"}
+    api_url = "https://kraken.com" + "/0/public/OHLC"
 
-    # Pehle Kraken API try karein
     r = requests.get(
-        "https://kraken.com",
+        api_url,
         params={"pair": "XBTUSD", "interval": interval},
-        headers=headers,
+        headers={"User-Agent": "Mozilla/5.0"},
         timeout=15,
     )
     r.raise_for_status()
     res = r.json()
+
     if res.get("error"):
         raise Exception(res["error"])
 
