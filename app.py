@@ -27,7 +27,7 @@ with col1:
     tf_label = st.selectbox(
         "Timeframe",
         ["15min", "30min", "1h", "4h", "1D", "1Month"],
-        index=4,  # Default 1D rakha hai taaki 10 saal ka data turant dikhe
+        index=4,
     )
 
 with col2:
@@ -48,50 +48,42 @@ with col4:
     st.write("")
     use_log = st.checkbox("Log Scale", value=False)
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=20)
 def fetch_10_year_history(tf):
     host = "min-api." + "cryptocompare.com"
     headers = {"User-Agent": "Mozilla/5.0"}
 
-    # 1D aur 1Month ke liye 2 batches mein 3660 din (poore 10 saal) ka data nikalna
     if tf in ["1D", "1Month"]:
+        # Single request mein Bitcoin ka poora historical data (allData=true)
         url = f"https://{host}/data/v2/histoday"
-        # Batch 1: Aaj se pichle 2000 din
-        r1 = requests.get(url, params={"fsym": "BTC", "tsym": "USD", "limit": 2000}, headers=headers, timeout=15).json()
-        data1 = r1["Data"]["Data"]
-        oldest_ts = data1[0]["time"]
-
-        # Batch 2: Usse pehle ke 1660 din (Total = 3660 din = 10 Saal)
-        r2 = requests.get(url, params={"fsym": "BTC", "tsym": "USD", "limit": 1660, "toTs": oldest_ts - 86400}, headers=headers, timeout=15).json()
-        data2 = r2["Data"]["Data"]
-
-        raw_data = data2 + data1
-
+        params = {"fsym": "BTC", "tsym": "USD", "allData": "true"}
     elif tf in ["1h", "4h"]:
         agg = 1 if tf == "1h" else 4
         url = f"https://{host}/data/v2/histohour"
-        # 2 batches mein 4000 candles (4h par lagbhag 2 saal ka data)
-        r1 = requests.get(url, params={"fsym": "BTC", "tsym": "USD", "limit": 2000, "aggregate": agg}, headers=headers, timeout=15).json()
-        data1 = r1["Data"]["Data"]
-        oldest_ts = data1[0]["time"]
-
-        r2 = requests.get(url, params={"fsym": "BTC", "tsym": "USD", "limit": 2000, "aggregate": agg, "toTs": oldest_ts - 3600}, headers=headers, timeout=15).json()
-        data2 = r2["Data"]["Data"]
-
-        raw_data = data2 + data1
-
+        params = {"fsym": "BTC", "tsym": "USD", "limit": 2000, "aggregate": agg}
     else:
         agg = 15 if tf == "15min" else 30
         url = f"https://{host}/data/v2/histominute"
-        r1 = requests.get(url, params={"fsym": "BTC", "tsym": "USD", "limit": 2000, "aggregate": agg}, headers=headers, timeout=15).json()
-        raw_data = r1["Data"]["Data"]
+        params = {"fsym": "BTC", "tsym": "USD", "limit": 2000, "aggregate": agg}
 
+    r = requests.get(url, params=params, headers=headers, timeout=15)
+    r.raise_for_status()
+    res = r.json()
+
+    if res.get("Response") != "Success":
+        raise Exception(res.get("Message", "API se data nahi mila"))
+
+    raw_data = res["Data"]["Data"]
     df = pd.DataFrame(raw_data)
     df = df[df["close"] > 0].drop_duplicates(subset=["time"]).reset_index(drop=True)
 
     # Time ko UTC+5:30 (Asia/Kolkata) mein badalna
     df["IST Time"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
     df = df.sort_values("IST Time").reset_index(drop=True)
+
+    # Pichle 10 saal ka filter lagana
+    ten_years_ago = pd.Timestamp.now(tz="Asia/Kolkata") - pd.DateOffset(years=10)
+    df = df[df["IST Time"] >= ten_years_ago].reset_index(drop=True)
 
     if tf == "1Month":
         df = (
@@ -144,7 +136,6 @@ try:
         fig.add_trace(go.Scatter(x=df["IST Time"], y=sma20 + (2 * std20), mode="lines", name="BB Upper", line=dict(color="rgba(150,150,150,0.5)", width=1)))
         fig.add_trace(go.Scatter(x=df["IST Time"], y=sma20 - (2 * std20), mode="lines", name="BB Lower", line=dict(color="rgba(150,150,150,0.5)", width=1)))
 
-    # 1Month mein poore 10 saal ek saath dikhana, baaki mein last 150 candles zoom (scroll karke 10 saal dekh sakte hain)
     if tf_label == "1Month":
         start_zoom = df["IST Time"].iloc[0]
     else:
@@ -175,5 +166,5 @@ try:
 except Exception as e:
     st.error(f"Error: {e}")
 
-time.sleep(15)
+time.sleep(20)
 st.rerun()
